@@ -1,0 +1,4 @@
+ticker,news_count,max_news_impact,news_score,period_end_date,fundamental_score,outlook_rev_qoq_pct,margin_yoy_delta,margin_outlook_delta,balance_sheet_veto
+NVDA,5,7,-3.6,2026-10-25,5.0,12.262521588946463,1.4,-3.4,False
+ANT,5,7,-0.8,,,,,,
+GOOGL,5,5,1.4,,,,,,

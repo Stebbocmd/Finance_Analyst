@@ -3,7 +3,7 @@ from pypdf import PdfReader as pdf
 path = "earnings_logic/NVIDIAAn.pdf"
 useful_words = ["gross margin", "outlook", "statements of income", "balance sheets", "cash flows", "free cash flow", "investigation" , "cash and cash equivalents"]
 
-def useful_pages(path,useful_words):
+def useful_pages(path: str, useful_words= useful_words) -> str:
     reader = pdf(path)
     block_kept = []
 

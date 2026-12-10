@@ -1,0 +1,3 @@
+The "pdfs" folder will be, in future implementations, used only for Non-American stocks.
+The user will have to download and add manually the report and rename it using the format "ticker.pdf"
+For american reports we will use SEC EDGAR API
