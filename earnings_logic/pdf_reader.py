@@ -1,6 +1,6 @@
 from pypdf import PdfReader as pdf
 
-path = "earnings_logic/NVIDIAAn.pdf"
+path = "pdfs/NVDA.pdf"
 useful_words = ["gross margin", "outlook", "statements of income", "balance sheets", "cash flows", "free cash flow", "investigation" , "cash and cash equivalents"]
 
 def useful_pages(path: str, useful_words= useful_words) -> str:

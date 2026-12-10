@@ -26,15 +26,17 @@ Fields:
     +5 = relevant positive (earnings beat, upgrade, significant contract)
     +10 = confirmed exceptional catalyst (acquisition at a premium, FDA approval, explosive guidance)
 3. "impact": integer from 1 to 10, expected magnitude of the move, independent of sign.
-    1-3 = noise, minor analyst opinions, clickbait
-    4-7 = likely but limited or temporary move
-    8-10 = significant gap or trend in the coming days
+    1-2 = pure noise, clickbait, tangential mention, or old historical trivia
+    3-4 = minor analyst note, incremental product update, or broad market/macro commentary
+    5-6 = meaningful competitive move, unquantified regulatory scrutiny, or partnership
+    7-8 = major confirmed catalyst (material fine, major contract, guidance revision, earnings beat/miss)
+    9-10 = regime-changing shock (explosive earnings gap, M&A buyout, confirmed fraud or export ban)
 
 Priority rules:
 - Evaluate strictly from the perspective of the given target Asset: good news for a competitor (e.g. lower cost, better product, market-share gain) that threatens or warns the target Asset is NEGATIVE sentiment for the target Asset.
 - Forward guidance outweighs past results: earnings beat + weak guidance = NEGATIVE sentiment.
 - Promotional or self-declared company claims (e.g. "the best", "revolutionary") without third-party confirmation or revenue figures: sentiment max +4.
-- Unconfirmed accusations or rumors: sentiment between -2 and -6. Extreme values (±8...±10) only for official or confirmed facts.
+- If the main price move or event happens to a DIFFERENT asset (with the target Asset only mentioned tangentially), or if the story is old historical trivia: sentiment 0, impact 1.
 - Clickbait, sensationalized headlines, listicles (e.g. "3 stocks to buy now", "Why X could 10x", "Is X about to crash?"), or generic opinion pieces without a concrete factual catalyst: sentiment 0, impact 1.
 - News not directly about the asset: sentiment 0, impact 1.
 - If sentiment is 0, impact max 3.
@@ -64,6 +66,9 @@ News: "3 Unstoppable Tech Stocks That Could Make You a Millionaire by 2030, Incl
 Asset: ZETA
 News: "Is ZETA Stock About to Crash? Here's What Wall Street Isn't Telling You."
 {"motive": "Sensationalized clickbait headline without concrete facts or data", "sentiment": 0, "impact": 1}
+Asset: ZETA
+News: "Crypto exchange COIN drops 5% as Bitcoin slides following ZETA's quantum computing blog post."
+{"motive": "Sell-off affects COIN and Bitcoin; ZETA only mentioned tangentially", "sentiment": 0, "impact": 1}
 """
 
 def news_analyst(asset,news):

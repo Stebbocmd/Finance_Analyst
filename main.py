@@ -2,9 +2,9 @@ import analyst
 import os
 import rss_fetcher
 import pandas as pd
-from earnings_logic import fundamental_scorer , pdf_reader , pdf_analyst
+from earnings_logic import fundamental_scorer , pdf_reader , pdf_analyst , sec_fetcher
 
-watchlist = {"NVDA":["nvidia"],"ANT":["anthropic"],"GOOGL" :["google", "alphabet"]}
+watchlist = {"NVDA":["nvidia"],"AAPL":["apple"],"GOOGL" :["google", "alphabet"]}
 
 pdf_results = []
 news_results = []
@@ -13,7 +13,7 @@ for ticker,keywords in watchlist.items():
         articles = rss_fetcher.news_downloader(ticker,keywords)
         print(f"Found {len(articles)} news articles for {ticker}")
 
-        for art in articles[:5]:
+        for art in articles:
                 text = f"{art['title']} - {art['summary']}"
                 evaluation = analyst.news_analyst(ticker,text)
 
@@ -23,12 +23,19 @@ for ticker,keywords in watchlist.items():
                 } | evaluation
 
                 news_results.append(row)
+
+for ticker in watchlist:
+        sec_report = sec_fetcher.fetch_sec_earnings(ticker)
         pdf_path = f"earnings_logic/pdfs/{ticker}.pdf"
-        if os.path.exists(pdf_path):
+        if sec_report:
+                print(f"Analyzing SEC 8-K ({sec_report['filing_date']}) for {ticker}")
+                pdf_data = pdf_analyst.analyse_pdf(sec_report["text"][:28000])
+                pdf_results.append({"ticker": ticker, "accession": sec_report["accession"]} | pdf_data)
+        elif os.path.exists(pdf_path):
+                print(f"Analyzing local PDF for {ticker}")
                 clean_text = pdf_reader.useful_pages(pdf_path)
                 pdf_data = pdf_analyst.analyse_pdf(clean_text)
-                pdf_results.append({"ticker": ticker} | pdf_data)
-
+                pdf_results.append({"ticker": ticker, "accession": f"local_{ticker}"} | pdf_data)
 
 news_df = pd.DataFrame(news_results)
 os.makedirs("reports", exist_ok=True)
@@ -56,13 +63,18 @@ if pdf_results:
         pdf_df = pd.DataFrame(pdf_results)
         pdf_df = fundamental_scorer.fundamental_analysis(pdf_df)
         pdf_cols = [
-        "ticker",
-        "period_end_date",
-        "fundamental_score",
-        "outlook_rev_qoq_pct",
-        "margin_yoy_delta",
-        "margin_outlook_delta",
-        "balance_sheet_veto",
+                "ticker",
+                "period_end_date",
+                "fundamental_score",
+                "outlook_rev_qoq_pct",
+                "op_inc_yoy_pct",
+                "margin_yoy_delta",
+                "margin_outlook_delta",
+                "liquidity_status",
+                "runway_quarters",
+                "balance_sheet_veto",
+                "red_flag_count",
+                "data_coverage",
         ]
         dashboard = dashboard.merge(pdf_df[pdf_cols], on="ticker", how="left")
 

@@ -1,4 +1,4 @@
-ticker,news_count,max_news_impact,news_score,period_end_date,fundamental_score,outlook_rev_qoq_pct,margin_yoy_delta,margin_outlook_delta,balance_sheet_veto
-NVDA,5,7,-3.6,2026-10-25,5.0,12.262521588946463,1.4,-3.4,False
-ANT,5,7,-0.8,,,,,,
-GOOGL,5,5,1.4,,,,,,
+ticker,news_count,max_news_impact,news_score,period_end_date,fundamental_score,outlook_rev_qoq_pct,op_inc_yoy_pct,margin_yoy_delta,margin_outlook_delta,liquidity_status,runway_quarters,balance_sheet_veto,red_flag_count,data_coverage
+NVDA,6,8,-3.7,2026-10-25,4.3,12.26,115.79,1.4,-3.4,safe,,False,0,1.0
+AAPL,7,7,0.1,2026-09-26,2.0,,9.88,1.0,,safe,,False,0,0.85
+GOOGL,7,5,0.5,2026-09-30,2.8,,29.93,0.8,,safe,,False,0,0.85

@@ -1,53 +1,77 @@
-import pandas as pd
 import numpy as np
-from earnings_logic import pdf_reader , pdf_analyst
+import pandas as pd
 
-def fundamental_analysis(df: pd.DataFrame) -> pd.DataFrame:
+NUMERIC_INPUT_COLS = [
+    "current_q_revenue_billions", "revenue_yoy_pct",
+    "gross_margin_pct", "gross_margin_prior_year_pct",
+    "next_q_revenue_billions", "next_q_gross_margin_pct",
+    "cash_millions", "free_cash_flow_millions",
+    "operating_income_millions", "operating_income_prior_year_millions",
+    "marketable_securities_millions", "short_term_debt_millions", "long_term_debt_millions",
+]
+
+
+def fundamental_analysis(df: pd.DataFrame, credibility: float = 1.0) -> pd.DataFrame:
     out = df.copy()
+    for col in NUMERIC_INPUT_COLS:
+        out[col] = pd.to_numeric(out[col], errors="coerce") if col in out else np.nan
+    if "red_flags" not in out:
+        out["red_flags"] = [[] for _ in range(len(out))]
 
-    # Sequential expected revenue growth for next Q vs current Q
-    out["outlook_rev_qoq_pct"] = ((out["next_q_revenue_billions"] - out["current_q_revenue_billions"]) / out["current_q_revenue_billions"] * 100.0)
-    
-    #Past margin trend
-    out["margin_yoy_delta"] = (out["gross_margin_pct"] - out["gross_margin_prior_year_pct"]).round(2)
-    
-    #Future margin trend
-    out["margin_outlook_delta"] = (out["next_q_gross_margin_pct"] - out["gross_margin_pct"]).round(2)
+    out["data_coverage"] = out[NUMERIC_INPUT_COLS].notna().mean(axis=1).round(2)
+    cred = float(np.clip(credibility, 0.0, 1.0))
 
-    # Sum of YoY revenue % and YoY EPS % divided by 40
-    # e.g. +20% rev and +20% EPS -> (20 + 20) / 40 = +1.0 pt; >= +60%/+60% hits the +3.0 cap
-    growth_pts = ((out["revenue_yoy_pct"].fillna(0.0) + out["eps_yoy_pct"].fillna(0.0)) / 40.0).clip(-3.0,3.0)
+    with np.errstate(invalid="ignore"):
+        # 1. Derived growth, margin deltas, and FCF margin
+        safe_rev = out["current_q_revenue_billions"].where(out["current_q_revenue_billions"] > 0)
+        op_curr, op_prior = out["operating_income_millions"], out["operating_income_prior_year_millions"]
+        safe_op_prior = op_prior.where(op_prior > 0)
 
-    #Next quarter sequential growth divided by 4
-    guidance_pts = (out["outlook_rev_qoq_pct"] / 4.0).clip(-3.0 , 3.0).fillna(0.0)
+        out["outlook_rev_qoq_pct"] = ((out["next_q_revenue_billions"] - safe_rev) / safe_rev * 100.0).round(2)
+        out["op_inc_yoy_pct"] = ((op_curr - safe_op_prior) / safe_op_prior * 100.0).round(2)
+        out["margin_yoy_delta"] = (out["gross_margin_pct"] - out["gross_margin_prior_year_pct"]).round(2)
+        out["margin_outlook_delta"] = (out["next_q_gross_margin_pct"] - out["gross_margin_pct"]).round(2)
+        out["fcf_margin_pct"] = (out["free_cash_flow_millions"] / (safe_rev * 10.0)).round(2)
 
-    #Percentage point of gross margin change = 1 score point
-    margin_pts = (out["margin_yoy_delta"].fillna(0.0) + out["margin_outlook_delta"].fillna(0.0)).clip(-3.0 , 3.0)
+        # 2. Sub-scores: growth [-3, 3], guidance [-3, 3], margin [-3, 3], FCF [-1, 1] -> total [-10, 10]
+        rev_pts = (out["revenue_yoy_pct"] / 40.0).clip(-1.5, 1.5).fillna(0.0)
+        has_op = op_curr.notna() & op_prior.notna()
+        op_pts = np.select(
+            [
+                has_op & (op_prior > 0),
+                has_op & (op_prior <= 0) & (op_curr > 0),
+                has_op & (op_prior <= 0) & (op_curr <= 0) & (op_curr < op_prior),
+                has_op & (op_prior <= 0) & (op_curr <= 0),
+            ],
+            [(out["op_inc_yoy_pct"] / 40.0).clip(-1.5, 1.5).fillna(0.0), 1.5, -1.5, -0.5],
+            default=0.0,
+        )
+        guidance_pts = (out["outlook_rev_qoq_pct"] / 4.0).clip(-3.0, 3.0).fillna(0.0)
+        margin_pts = (
+            0.5 * out["margin_yoy_delta"].fillna(0.0) + cred * out["margin_outlook_delta"].fillna(0.0)
+        ).clip(-3.0, 3.0)
+        fcf_pts = np.select([out["fcf_margin_pct"] > 3.0, out["fcf_margin_pct"] < -3.0], [1.0, -1.0], default=0.0)
 
-    # Cash generation asymmetry: +1 pt if FCF positive, -2 pts if burning cash, 0 if missing
-    fcf_pts = np.where(out["free_cash_flow_millions"].isna(),0.0,np.where(out["free_cash_flow_millions"] > 0, 1.0 , -2.0))
+        out["fundamental_score"] = (rev_pts + op_pts + guidance_pts + margin_pts + fcf_pts).clip(-10.0, 10.0).round(1)
+        out["red_flag_count"] = out["red_flags"].apply(lambda x: len(x) if isinstance(x, list) else 0)
 
-    # -1 pt per concrete governance/legal red flag, up to -3 pts max
-    red_flag_penalty = (out["red_flags"].apply(lambda x: len(x) if isinstance(x,list) else 0).clip(0,3))
+        # 3. Total liquidity, cash runway (quarters), 2-tier status, and 3-state nullable veto
+        fcf = out["free_cash_flow_millions"]
+        liq = out["cash_millions"] + out["marketable_securities_millions"].fillna(0.0)
+        st_debt = out["short_term_debt_millions"].fillna(0.0)
 
-    out["fundamental_score"] = (growth_pts + guidance_pts + margin_pts + fcf_pts - red_flag_penalty).clip(-10.0, 10.0).round(1)
+        out["total_liquidity_millions"] = liq
+        out["runway_quarters"] = (liq / fcf.where(fcf < 0).abs()).round(1)
 
-    out["balance_sheet_veto"] = ((out["free_cash_flow_millions"] < 0) & (out["cash_millions"] < 0.15 * out["total_debt_millions"])).fillna(False)
+        missing = fcf.isna() | liq.isna()
+        burning = fcf < 0
+        hard_veto = (~missing) & burning & ((out["runway_quarters"] < 4.0) | (st_debt > liq))
+        soft_watch = (~missing) & (~hard_veto) & ((burning & (out["runway_quarters"] < 8.0)) | (st_debt > liq))
+
+        out["liquidity_status"] = np.select([missing, hard_veto, soft_watch], ["unknown", "veto", "watch"], default="safe")
+        veto = pd.Series(False, index=out.index, dtype="boolean")
+        veto[hard_veto] = True
+        veto[missing] = pd.NA
+        out["balance_sheet_veto"] = veto
 
     return out
-
-if __name__ == "__main__":
-    clean_text = pdf_reader.useful_pages(pdf_reader.path,pdf_reader.useful_words)
-    data = pdf_analyst.analyse_pdf(clean_text)
-    df_test = pd.DataFrame([data])
-    scored = fundamental_analysis(df_test)
-    cols = [
-        "period_end_date",  # Last day of the analised data
-        "outlook_rev_qoq_pct",  # Expected revenue of next 3 months based on the last 3
-        "margin_yoy_delta", # Product margin
-        "margin_outlook_delta", # Gross margin
-        "fundamental_score",    
-        "balance_sheet_veto",   # True if they continously lose cash
-    ]
-    print(scored[cols].to_string(index=False))
-
