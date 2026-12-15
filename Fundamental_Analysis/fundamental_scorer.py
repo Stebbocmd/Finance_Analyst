@@ -1,6 +1,8 @@
 import numpy as np
 import pandas as pd
 
+DEFAULT_CREDIBILITY = 0.75
+
 NUMERIC_INPUT_COLS = [
     "current_q_revenue_billions", "revenue_yoy_pct",
     "gross_margin_pct", "gross_margin_prior_year_pct",
@@ -11,7 +13,19 @@ NUMERIC_INPUT_COLS = [
 ]
 
 
-def fundamental_analysis(df: pd.DataFrame, credibility: float = 1.0) -> pd.DataFrame:
+def _resolve_credibility(out: pd.DataFrame, credibility: float | pd.Series | None) -> pd.Series:
+    if credibility is None:
+        if "mgmt_credibility" not in out:
+            return pd.Series(1.0, index=out.index, dtype=float)
+        raw = out["mgmt_credibility"]
+    elif isinstance(credibility, pd.Series):
+        raw = credibility.reindex(out.index)
+    else:
+        return pd.Series(float(np.clip(credibility, 0.0, 1.0)), index=out.index, dtype=float)
+    return pd.to_numeric(raw, errors="coerce").fillna(DEFAULT_CREDIBILITY).clip(0.0, 1.0)
+
+
+def fundamental_analysis(df: pd.DataFrame, credibility: float | pd.Series | None = None) -> pd.DataFrame:
     out = df.copy()
     for col in NUMERIC_INPUT_COLS:
         out[col] = pd.to_numeric(out[col], errors="coerce") if col in out else np.nan
@@ -19,16 +33,17 @@ def fundamental_analysis(df: pd.DataFrame, credibility: float = 1.0) -> pd.DataF
         out["red_flags"] = [[] for _ in range(len(out))]
 
     out["data_coverage"] = out[NUMERIC_INPUT_COLS].notna().mean(axis=1).round(2)
-    cred = float(np.clip(credibility, 0.0, 1.0))
+    cred = _resolve_credibility(out, credibility)
 
     with np.errstate(invalid="ignore"):
-        # 1. Derived growth, margin deltas, and FCF margin
+        # 1. Derived growth, margin deltas, operating margin, and FCF margin
         safe_rev = out["current_q_revenue_billions"].where(out["current_q_revenue_billions"] > 0)
         op_curr, op_prior = out["operating_income_millions"], out["operating_income_prior_year_millions"]
         safe_op_prior = op_prior.where(op_prior > 0)
 
         out["outlook_rev_qoq_pct"] = ((out["next_q_revenue_billions"] - safe_rev) / safe_rev * 100.0).round(2)
         out["op_inc_yoy_pct"] = ((op_curr - safe_op_prior) / safe_op_prior * 100.0).round(2)
+        out["op_margin_pct"] = (op_curr / (safe_rev * 10.0)).round(2)
         out["margin_yoy_delta"] = (out["gross_margin_pct"] - out["gross_margin_prior_year_pct"]).round(2)
         out["margin_outlook_delta"] = (out["next_q_gross_margin_pct"] - out["gross_margin_pct"]).round(2)
         out["fcf_margin_pct"] = (out["free_cash_flow_millions"] / (safe_rev * 10.0)).round(2)
@@ -46,10 +61,13 @@ def fundamental_analysis(df: pd.DataFrame, credibility: float = 1.0) -> pd.DataF
             [(out["op_inc_yoy_pct"] / 40.0).clip(-1.5, 1.5).fillna(0.0), 1.5, -1.5, -0.5],
             default=0.0,
         )
-        guidance_pts = (out["outlook_rev_qoq_pct"] / 4.0).clip(-3.0, 3.0).fillna(0.0)
-        margin_pts = (
-            0.5 * out["margin_yoy_delta"].fillna(0.0) + cred * out["margin_outlook_delta"].fillna(0.0)
-        ).clip(-3.0, 3.0)
+
+        # Discount only optimistic (positive) forward guidance; negative warnings keep full weight (1.0).
+        raw_guid = (out["outlook_rev_qoq_pct"] / 4.0).clip(-3.0, 3.0).fillna(0.0)
+        guidance_pts = np.where(raw_guid > 0, raw_guid * cred, raw_guid)
+
+        fwd_margin = out["margin_outlook_delta"].fillna(0.0)
+        margin_pts = (0.5 * out["margin_yoy_delta"].fillna(0.0) + np.where(fwd_margin > 0, cred * fwd_margin, fwd_margin)).clip(-3.0, 3.0)
         fcf_pts = np.select([out["fcf_margin_pct"] > 3.0, out["fcf_margin_pct"] < -3.0], [1.0, -1.0], default=0.0)
 
         out["fundamental_score"] = (rev_pts + op_pts + guidance_pts + margin_pts + fcf_pts).clip(-10.0, 10.0).round(1)

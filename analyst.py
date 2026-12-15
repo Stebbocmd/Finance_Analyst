@@ -1,6 +1,12 @@
+import os
+from pathlib import Path
 from typing import Annotated
-from pydantic import BaseModel as bm, Field
+
+import pandas as pd
 from ollama import chat
+from pydantic import BaseModel as bm, Field
+
+import rss_fetcher
 
 class Attributes(bm):
     motive: str   # First field to anchor facts, reduce hallucinations, and improve score accuracy
@@ -87,3 +93,54 @@ def news_analyst(asset,news):
     dictionary = analysis.model_dump()
 
     return dictionary
+
+
+def sync_watchlist_news(
+    watchlist: dict[str, list[str]],
+    csv_path: str = "reports/report.csv",
+    max_cached: int = 500,
+) -> pd.DataFrame:
+    """Fetch live RSS news, reuse cached (ticker, title) LLM scores, and return live rows."""
+    cols = ["ticker", "date", "title", "motive", "sentiment", "impact"]
+    path = Path(csv_path)
+    old_df = pd.read_csv(path) if path.exists() and path.stat().st_size > 0 else pd.DataFrame(columns=cols)
+
+    cached = {
+        (str(r["ticker"]).strip().upper(), str(r["title"]).strip()): {
+            "motive": r["motive"],
+            "sentiment": int(r["sentiment"]),
+            "impact": int(r["impact"]),
+        }
+        for _, r in old_df.dropna(subset=["ticker", "title", "sentiment", "impact"]).iterrows()
+    }
+
+    live_rows = []
+    for raw_ticker, keywords in watchlist.items():
+        ticker = raw_ticker.strip().upper()
+        articles = rss_fetcher.news_downloader(ticker, keywords)
+        hits, analyzed = 0, 0
+
+        for art in articles:
+            title = art["title"].strip()
+            key = (ticker, title)
+            if key in cached:
+                evaluation = cached[key]
+                hits += 1
+            else:
+                evaluation = news_analyst(ticker, f"{title} - {art['summary']}")
+                cached[key] = evaluation
+                analyzed += 1
+
+            live_rows.append({"ticker": ticker, "date": art["date"], "title": title} | evaluation)
+
+        print(f"Found {len(articles)} news articles for {ticker} ({hits} cached, {analyzed} analyzed)")
+
+    live_df = pd.DataFrame(live_rows, columns=cols)
+    combined = pd.concat([old_df.reindex(columns=cols), live_df], ignore_index=True)
+    combined = combined.drop_duplicates(subset=["ticker", "title"], keep="last").tail(max_cached)
+
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_suffix(path.suffix + ".tmp")
+    combined.to_csv(tmp, index=False)
+    os.replace(tmp, path)
+    return live_df
