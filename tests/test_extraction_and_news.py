@@ -2,25 +2,27 @@ from pathlib import Path
 import tempfile
 from unittest.mock import patch
 
+import httpx
 import pandas as pd
 
 import analyst
 from Fundamental_Analysis import history_manager, pdf_analyst, sec_fetcher
+import llm_client
 
 
 def test_clean_release_html_keeps_table_rows_intact() -> None:
     html = """
     <html><body>
-      <table>
+        <table>
         <tr><td>
-          <table>
+            <table>
             <tr><th><p>Metric</p></th><th><div>Three Months Ended</div></th><th><div>Prior Year</div></th></tr>
             <tr><td><div>Total gross margin</div></td><td><div>$</div></td><td><div>69,231</div></td><td><div>$</div></td><td><div>58,275</div></td></tr>
             <tr><td><p>Operating income</p></td><td><p>50,852</p></td><td><p>42,832</p></td></tr>
             <tr><td><p>Boilerplate footnote</p></td><td><p>""" + ("lorem ipsum dolor sit amet " * 15) + """</p></td></tr>
-          </table>
+            </table>
         </td></tr>
-      </table>
+        </table>
     </body></html>
     """
     cleaned = sec_fetcher.clean_release_html(html)
@@ -182,12 +184,65 @@ def test_sync_watchlist_news_cache() -> None:
             assert len(pd.read_csv(csv_path)) == 3
 
 
+def test_llm_client_structured_retry_and_flags() -> None:
+    with patch.dict("os.environ", {"STRATA_API_KEY": ""}, clear=False):
+        try:
+            llm_client._resolve_config()
+            raise AssertionError("Expected RuntimeError when STRATA_API_KEY is unset")
+        except RuntimeError as exc:
+            assert "STRATA_API_KEY" in str(exc)
+
+    req = httpx.Request("POST", "http://127.0.0.1:8080/v1/chat/completions")
+    news_responses = [
+        httpx.Response(502, text='{"error":{"code":"structured_output_failed","message":"missing motive"}}', request=req),
+        httpx.Response(
+            200,
+            json={"choices": [{"message": {"content": '{"motive":"Beat estimates","sentiment":5,"impact":7}'}}]},
+            request=req,
+        ),
+    ]
+    with (
+        patch("llm_client._resolve_config", return_value=("http://127.0.0.1:8080/v1", "sk-test", "qwen4-test")),
+        patch("llm_client.httpx.post", side_effect=news_responses) as m_post,
+    ):
+        result = analyst.news_analyst("NVDA", "NVDA beats Q3 estimates")
+        assert result == {"motive": "Beat estimates", "sentiment": 5, "impact": 7}
+        assert m_post.call_count == 2
+        payload = m_post.call_args_list[0].kwargs["json"]
+        assert payload["temperature"] == 0.0
+        assert payload["presence_penalty"] == 0.0
+        assert payload["reasoning_effort"] == "none"
+        assert "reasoning_budget_tokens" not in payload
+        assert payload["response_format"]["type"] == "json_schema"
+
+    pdf_content = (
+        '{"summary":"Q3 ok.","period_end_date":"2026-09-30","red_flags":[],'
+        '"current_q_revenue_billions":10.0,"revenue_yoy_pct":12.0,'
+        '"gross_margin_pct":null,"gross_margin_prior_year_pct":null,'
+        '"next_q_revenue_billions":null,"next_q_gross_margin_pct":null,'
+        '"cash_millions":5000.0,"free_cash_flow_millions":1200.0,'
+        '"operating_income_millions":2500.0,"operating_income_prior_year_millions":2000.0,'
+        '"marketable_securities_millions":0.0,"short_term_debt_millions":0.0,"long_term_debt_millions":0.0}'
+    )
+    pdf_resp = httpx.Response(200, json={"choices": [{"message": {"content": pdf_content}}]}, request=req)
+    with (
+        patch("llm_client._resolve_config", return_value=("http://127.0.0.1:8080/v1", "sk-test", "qwen4-test")),
+        patch("llm_client.httpx.post", return_value=pdf_resp) as m_post,
+    ):
+        extracted = pdf_analyst.analyse_pdf("sample text")
+        assert extracted["period_end_date"] == "2026-09-30"
+        payload = m_post.call_args.kwargs["json"]
+        assert payload["reasoning_effort"] == "low"
+        assert payload["reasoning_budget_tokens"] == 1536
+
+
 def run_tests() -> None:
     test_clean_release_html_keeps_table_rows_intact()
     test_sanitize_extraction_catches_real_world_anomalies()
     test_last_guidance_surprise_is_nan_when_latest_quarter_had_no_guidance()
     test_sync_watchlist_news_cache()
-    print("All Extraction Sanity, HTML Table & News Cache assertions passed!")
+    test_llm_client_structured_retry_and_flags()
+    print("All Extraction Sanity, HTML Table, News Cache & Strata Client assertions passed!")
 
 
 if __name__ == "__main__":

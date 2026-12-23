@@ -3,9 +3,9 @@ from pathlib import Path
 from typing import Annotated
 
 import pandas as pd
-from ollama import chat
 from pydantic import BaseModel as bm, Field
 
+import llm_client
 import rss_fetcher
 
 class Attributes(bm):
@@ -77,22 +77,18 @@ News: "Crypto exchange COIN drops 5% as Bitcoin slides following ZETA's quantum 
 {"motive": "Sell-off affects COIN and Bitcoin; ZETA only mentioned tangentially", "sentiment": 0, "impact": 1}
 """
 
-def news_analyst(asset,news):
-    messages = [{"role": "system", "content": instructions},
-            {"role": "user", "content": f"Asset: {asset}\nNews: {news}"}]
-
-    response = chat(
-        model="qwen3",
+def news_analyst(asset, news):
+    messages = [
+        {"role": "system", "content": instructions},
+        {"role": "user", "content": f"Asset: {asset}\nNews: {news}"},
+    ]
+    analysis = llm_client.chat_structured(
         messages=messages,
-        format=Attributes.model_json_schema(),
-        think=False,
-        options={"temperature" : 0}
+        schema_model=Attributes,
+        reasoning_effort="none",
+        max_tokens=512,
     )
-
-    analysis = Attributes.model_validate_json(response.message.content)
-    dictionary = analysis.model_dump()
-
-    return dictionary
+    return analysis.model_dump()
 
 
 def sync_watchlist_news(

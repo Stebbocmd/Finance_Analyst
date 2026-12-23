@@ -1,13 +1,19 @@
+from pathlib import Path
+import sys
 from typing import Optional
 
 import pandas as pd
-from ollama import chat
 from pydantic import BaseModel, Field
 
 try:
     from Fundamental_Analysis import pdf_reader
+    import llm_client
 except ImportError:
+    sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+    import llm_client
     import pdf_reader
+
+MAX_FILING_CHARS = 80_000
 
 EXTRACTION_PROMPT = """
 You are a financial data extractor reading an official quarterly earnings release.
@@ -114,26 +120,16 @@ def _sanitize_extraction(data: dict) -> dict:
 
 
 def analyse_pdf(clean_text: str) -> dict:
-    clean_text = clean_text[:22000]
-    scheme = EarningsExtraction.model_json_schema()
-    fields_help = "\n".join(
-        f"- {name}: {info.get('description', '')}"
-        for name, info in scheme["properties"].items()
-    )
     messages = [
-        {"role": "system", "content": f"{EXTRACTION_PROMPT}\n\nField to extract:\n{fields_help}"},
-        {"role": "user", "content": clean_text},
+        {"role": "system", "content": EXTRACTION_PROMPT.strip()},
+        {"role": "user", "content": clean_text[:MAX_FILING_CHARS]},
     ]
-
-    response = chat(
-        model="qwen3",
+    validated = llm_client.chat_structured(
         messages=messages,
-        format=EarningsExtraction.model_json_schema(),
-        think=False,
-        options={"temperature": 0, "num_ctx": 16384},
+        schema_model=EarningsExtraction,
+        reasoning_effort="low",
+        max_tokens=4096,
     )
-
-    validated = EarningsExtraction.model_validate_json(response.message.content)
     return _sanitize_extraction(validated.model_dump())
 
 
