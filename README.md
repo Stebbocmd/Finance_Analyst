@@ -1,41 +1,10 @@
-# Finance Analyst & Swing Trading Engine — Project Roadmap
+# Stock Watchlist Analyst
 
-## Completed
+A modular, multi-analyst toolkit and swing-trading engine for monitoring a stock watchlist across quarterly fundamentals, interim catalysts, crowd positioning, and technical timing—unified in a dashboard and UI.
 
-### Core Pipeline
-- **Local RSS News Sentiment Pipeline** *(legacy — scheduled for retirement; superseded by Interim Fundamental Catalysts + Subreddit FOMO-Tracker)* powered by `qwen3` and Pydantic (`rss_fetcher.py`, `analyst.py`).
-- **PDF Financial Statement Extraction Pipeline** using `pypdf` and deterministic `qwen3` (`Fundamental_Analysis/pdf_reader.py`, `Fundamental_Analysis/pdf_analyst.py`).
-- **Quantitative Fundamental Scoring** computing `fundamental_score` and `balance_sheet_veto` in `pandas` (`Fundamental_Analysis/fundamental_scorer.py`).
-- **Unified Stock Dashboard** combining impact-weighted sentiment averages and fundamentals via `.merge()` (`main.py`, `reports/dashboard.csv`).
+> **Status:** 🟢 implemented · 🟡 partially implemented / legacy · 🔴 planned
 
-### Fundamental Scorer v2
-- **Extraction Schema**: Removed `eps_yoy_pct` and `total_debt_millions`; added marketable securities, short-term debt, long-term debt, and operating income (current and prior year).
-- **Margin Blending**: Weighted blend with forward weight `α ≠ 0.5` (default prior for now; credibility-adjusted later using historical data).
-- **Score Range**: Moved `red_flags` into a dedicated risk column; balanced symmetric components so scores map strictly to `[-10, +10]`.
-- **Liquidity & Debt Veto**: Runway computed on total liquidity (cash + marketable securities) — hard veto below 4 quarters, soft watch at 4–8 quarters — plus short-term debt coverage checks.
-- **Missing Data Handling**: No renormalization; explicit `NaN` handling, `data_coverage` column, and a three-state veto (`True` / `False` / `unknown`).
-- **Operating Growth**: Replaced EPS growth with operating income growth (computed in Python), using separate bounds/clips and handling `N/M` cases when prior operating income `≤ 0`.
-- **Free Cash Flow (FCF)**: Added a neutral band based on FCF margin (`FCF / revenue`) rather than raw sign alone.
-- **Edge-Case Testing**: Validated against synthetic rows covering peak vs. steady margins, zero-debt cash burners, `FCF = 0`, and missing guidance.
-
-### SEC EDGAR Automation (`Fundamental_Analysis/sec_fetcher.py`)
-- **Ticker-to-CIK Resolution**: Automatic translation from ticker to 10-digit CIK via the official SEC `company_tickers.json` feed (with compliant `User-Agent` headers and rate-limit throttling).
-- **8-K Filing Discovery**: Automatic lookup in company submissions (`submissions/CIK...json`) for the latest **Form 8-K (Item 2.02)** containing quarterly earnings results.
-- **Exhibit 99.1 Retrieval**: Automatic detection and download of the full HTML quarterly earnings release (**Exhibit 99.1**) via `index.json`.
-- **HTML Parsing**: Text and table cleanup using `BeautifulSoup` for direct ingestion into `pdf_analyst.analyse_pdf()`.
-- **Local Fallback**: Retained `Fundamental_Analysis/pdfs/` for manual PDF analysis of non-US equities.
-
-#### Historical Data & Smart Cache (`reports/fundamental_history.csv`)
-- Persist every analyzed quarterly report using a unique key (`ticker + period_end_date` / `accessionNumber`) to avoid redundant GPU inference.
-- Load cached results instantly from CSV whenever no new filing has been published since the last run.
-- Run a one-time backfill of the last 3–4 quarters per ticker to enable historical comparisons.
-- Compute **Management Credibility** by comparing `next_q_revenue_billions` guidance issued 3 months earlier against actual reported revenue.
-- Detect multi-quarter trends (acceleration or deceleration in `revenue_yoy_pct` and operating margins).
----
-
-## Planned
-
-### Target 4-Pillar Architecture
+## Architecture
 
 ```text
                         ┌──────────────────────────┐
@@ -47,58 +16,128 @@
 │ 1. Quarterly │  │ 2. Interim       │  │ 3. Subreddit  │  │ 4. Technical  │
 │ Fundamentals │─▶│    Catalysts     │  │ FOMO-Tracker  │  │    Analysis   │
 │ (8-K 2.02)   │  │ (8-K + Wires/PR) │  │ (Collaborator)│  │ (Final Engine)│
+│  🟢 v2       │  │  🔴              │  │  🔴           │  │  🔴           │
 └──────┬───────┘  └────────┬─────────┘  └───────┬───────┘  └───────┬───────┘
        └──────────────────┬┴────────────────────┴──────────────────┘
                           ▼
                ┌──────────────────────┐
                │  Unified Dashboard   │
                │       & UI           │
+               │  🟡 CSV / 🔴 UI      │
                └──────────────────────┘
 ```
 
-| Pillar | Signal Role | Output Metric |
-| :--- | :--- | :--- |
-| **1. Quarterly Fundamentals** | Baseline financial health & balance-sheet safety as of last report | `fundamental_score`, `balance_sheet_veto` |
-| **2. Interim Catalysts** | Post-earnings material corporate/regulatory facts (zero clickbait) | `catalyst_score`, interim `red_flags` |
-| **3. Subreddit FOMO-Tracker** | Retail crowd hype, euphoria/panic, and mention velocity | `fomo_score` *(collaborator module)* |
-| **4. Technical Analysis** | 2–15 day price/volume timing, entry zones, and risk levels | `technical_score`, Stop-Loss / Target |
+> **Legacy note:** The local Yahoo Finance RSS + `qwen3` sentiment pipeline (`rss_fetcher.py`, `analyst.py`, `reports/report.csv`) is **scheduled for retirement**, superseded by Interim Fundamental Catalysts and the Subreddit FOMO-Tracker.
 
----
+| Pillar | Signal Role | Output Metric | Status |
+| :--- | :--- | :--- | :--- |
+| **1. Quarterly Fundamentals** | Baseline financial health & balance-sheet safety as of last report | `fundamental_score`, `balance_sheet_veto` | 🟢 |
+| **2. Interim Catalysts** | Post-earnings material corporate/regulatory facts (zero clickbait) | `catalyst_score`, interim `red_flags` | 🔴 |
+| **3. Subreddit FOMO-Tracker** | Retail crowd hype, euphoria/panic, and mention velocity | `fomo_score` *(collaborator module)* | 🔴 |
+| **4. Technical Analysis** | 2–15 day price/volume timing, entry zones, and risk levels | `technical_score`, Stop-Loss / Target | 🔴 |
 
-### 1. Fundamental Analysis Expansion (`Fundamental_Analysis/`)
+## Modules
 
-#### 1A. Interim Fundamental Catalysts *(Replaces Yahoo RSS Pipeline)*
-- **Retire Legacy Yahoo RSS Sentiment**: Remove `rss_fetcher.py`, `analyst.py`, and `reports/report.csv` to eliminate retail clickbait, duplicate syndication bias, and overlap with the Subreddit FOMO-Tracker.
-- **Non-Earnings SEC Form 8-K Fetcher**: Extend `Fundamental_Analysis/sec_fetcher.py` (`submissions/CIK...json`) to ingest material interim filings beyond `Item 2.02` (`Item 1.01/1.02` definitive agreements, `2.01` M&A, `2.05/2.06` restructurings/impairments, `4.02` restatements, `5.02` executive/board changes, `7.01/8.01` guidance, legal, or export-control disclosures).
-- **Tier-1 Wire & Official PR Feed**: Add a domain-locked factual RSS fetcher (`Reuters`, `PR Newswire`, `Business Wire`, `GlobeNewswire`) with event deduplication to capture external fundamental shocks (antitrust rulings, tariffs, supplier/customer catalysts, and non-US equities) with zero opinion/listicle noise.
-- **Post-Earnings Window Anchoring**: Filter strictly for events published **after** each ticker's latest quarterly `filing_date` in `reports/fundamental_history.csv` (with a 45-day fallback lookback when uncached), isolating post-earnings fundamental drift.
-- **Structured Extraction & Deterministic Scoring**: Restrict `qwen3` + Pydantic to factual classification (`is_material_fact`, `event_category`, `affected_driver`, `direction`, `materiality_tier`, and interim `red_flags`), computing a time-decayed `catalyst_score` deterministically in Python.
+### 1. Fundamental Analysis — `Fundamental_Analysis/` 🟢
 
-#### 1B. Analyst Estimates & Market Valuation Multiples
-- Integrate earnings and revenue beats/misses relative to Wall Street consensus (**EPS Surprise %** and **Revenue Surprise %**).
-- Fetch core valuation multiples (**Forward P/E**, **PEG Ratio**, **Price/Sales**, or **EV/EBITDA**) to distinguish undervalued stocks from overextended ones.
-- Incorporate valuation multiples and earnings surprises into a refined `fundamental_score`, alongside cleaner `.round(2)` decimal formatting across exported CSVs.
+Reads US company earnings releases from [sec.gov](https://www.sec.gov/) (with a local PDF fallback in `Fundamental_Analysis/pdfs/` for non-US equities), extracts figures with `qwen3` + Pydantic (`pdf_reader.py`, `pdf_analyst.py`), and scores them deterministically in `pandas` (`fundamental_scorer.py`).
 
----
+#### SEC EDGAR Automation (`sec_fetcher.py`)
+- **Ticker-to-CIK Resolution**: Maps tickers to 10-digit CIKs via `company_tickers.json` with compliant `User-Agent` headers and rate-limit throttling.
+- **8-K & Exhibit 99.1 Retrieval**: Locates the latest **Form 8-K (Item 2.02)** in `submissions/CIK...json`, downloads **Exhibit 99.1** via `index.json`, and cleans HTML/tables with `BeautifulSoup` for `pdf_analyst.analyse_pdf()`.
 
-### 2. Crowd Sentiment & Positioning — Subreddit FOMO-Tracker *(Collaborator Workstream)*
-- Track retail crowd positioning, mention velocity, and hype/panic across financial subreddits (`fomo_score`), keeping retail sentiment strictly decoupled from corporate fundamentals.
-- Define a standardized DataFrame/CSV `.merge()` contract in `main.py` (`reports/dashboard.csv`) so `fundamental_score` and `catalyst_score` can be compared directly against `fomo_score` (spotting quiet institutional catalysts before retail FOMO spikes, or flagging meme euphoria on weak fundamentals).
+#### Fundamental Scorer v2
+- **Schema & Growth**: Tracks marketable securities, short/long-term debt, and current/prior operating income (replacing `eps_yoy_pct` and `total_debt_millions`); computes operating income growth in Python with `N/M` handling when prior operating income `<= 0`.
+- **Scoring & Blending**: Maps balanced symmetric scores strictly to `[-10, +10]`, separates `red_flags` into a dedicated risk column, blends margins with forward weight `α != 0.5`, and applies a neutral band on FCF margin (`FCF / revenue`).
+- **Liquidity Veto & Missing Data**: Evaluates runway on total liquidity (cash + marketable securities; hard veto `< 4` quarters, soft watch `4–8` quarters) plus short-term debt coverage; uses explicit `NaN`, `data_coverage`, and a three-state veto (`True` / `False` / `unknown`).
 
----
+#### Historical Data & Smart Cache (`reports/fundamental_history.csv`)
+- Keys cached reports by `ticker + period_end_date` / `accessionNumber` to skip redundant GPU inference, supports 3–4 quarter backfills, tracks **Management Credibility** (prior `next_q_revenue_billions` guidance vs. actuals), and flags multi-quarter trends in `revenue_yoy_pct` and operating margins.
 
-### 3. Technical Analysis *(Final Analytical Engine)*
-- Research and select the best-suited indicators and algorithms for **Swing Trading** (2–15 day holding periods).
-- Build a historical price and volume (**OHLCV**) candle fetcher for all watchlist tickers.
-- Implement selected indicators purely in vectorized `pandas` / `numpy` (trend structure, momentum, volatility, volume profile, and key support/resistance — porting any desired open-source LuxAlgo Pine Script formulas such as market structure / BOS-CHoCH directly into Python rather than adding a Node.js/PineTS runtime).
-- Compute objective trade levels: entry zones, volatility-adjusted Stop-Loss, and Target / Risk-Reward ratios.
-- Aggregate signals into a unified `technical_score` and merge it into the Master Dashboard alongside Quarterly Fundamentals, Interim Catalysts, and Reddit FOMO.
+#### Planned Expansions (`1A` & `1B`)
+- **Interim Fundamental Catalysts 🔴**: Retire `rss_fetcher.py`, `analyst.py`, and `reports/report.csv`; extend `sec_fetcher.py` for non-earnings 8-K items (`1.01/1.02`, `2.01`, `2.05/2.06`, `4.02`, `5.02`, `7.01/8.01`) and domain-locked wire/PR feeds (`Reuters`, `PR Newswire`, `Business Wire`, `GlobeNewswire`) anchored strictly after the latest `filing_date` (45-day fallback) to compute a time-decayed `catalyst_score` and interim `red_flags`.
+- **Analyst Estimates & Valuation Multiples 🔴**: Add EPS/Revenue surprise % vs. consensus plus Forward P/E, PEG, Price/Sales, and EV/EBITDA into a refined `fundamental_score` with `.round(2)` CSV formatting.
 
----
+### 2. Crowd Sentiment & Positioning — Subreddit FOMO-Tracker 🔴
 
-### 4. User Interface (UI)
-- Select an appropriate UI framework (e.g., an interactive Python web app with **Streamlit** + `plotly`/`lightweight-charts`, or a web frontend capable of embedding **Vela by LuxAlgo** `@luxalgo/vela` WebGL2 charts).
-- Provide visual **Watchlist Management** to add or remove tickers and ecosystem aliases directly from the UI without editing source files.
-- Add an analysis refresh trigger with real-time progress reporting.
-- Build an **Interactive Dashboard View** featuring filters, score sorting, and visual status indicators (including alerts for `balance_sheet_veto`, `red_flags`, and Catalyst-vs-FOMO divergences).
-- Create a **Single-Ticker Detail View** combining an interactive price/technical-levels chart, financial statement summary, recent material catalysts (8-K / Tier-1 wires), and Reddit FOMO trends.
+*(Collaborator workstream — replaces legacy Yahoo RSS sentiment)*
+
+- Tracks retail crowd positioning, mention velocity, and hype/panic across financial subreddits (`fomo_score`), decoupled from corporate fundamentals.
+- Shares a standardized DataFrame/CSV `.merge()` contract in `main.py` (`reports/dashboard.csv`) to surface quiet institutional catalysts ahead of retail FOMO or meme euphoria on weak fundamentals.
+
+### 3. Technical / Quant Analysis — Swing Engine 🔴
+
+*(Final analytical engine — targeting 2–15 day holding periods)*
+
+- Fetches historical **OHLCV** candles for all watchlist tickers.
+- Computes indicators in vectorized `pandas` / `numpy` (trend structure, momentum, volatility, volume profile, and support/resistance—porting open-source LuxAlgo Pine Script logic such as BOS/CHoCH directly to Python without a Node.js/PineTS runtime).
+- Outputs objective entry zones, volatility-adjusted Stop-Loss, Target / Risk-Reward ratios, and a unified `technical_score`.
+
+### 4. Unified Dashboard & UI 🟡 / 🔴
+
+- **Current (`main.py`, `reports/dashboard.csv`)**: Merges impact-weighted sentiment averages and fundamentals via `.merge()`.
+- **Planned UI**: Interactive web app (e.g., **Streamlit** + `plotly`/`lightweight-charts`, or frontend with `@luxalgo/vela` WebGL2 charts) with visual watchlist management, refresh triggers with progress reporting, filterable/sortable dashboard alerts (`balance_sheet_veto`, `red_flags`, Catalyst-vs-FOMO divergences), and a single-ticker detail view.
+
+## Roadmap
+
+### Completed
+- [x] Legacy RSS news sentiment pipeline (`rss_fetcher.py`, `analyst.py` — scheduled for retirement)
+- [x] PDF/HTML extraction & quantitative fundamental scoring (`pdf_reader.py`, `pdf_analyst.py`, `fundamental_scorer.py`)
+- [x] Fundamental Scorer v2 (symmetric `[-10, +10]`, liquidity veto, three-state `NaN` handling, edge-case tests)
+- [x] SEC EDGAR automation (`sec_fetcher.py`: CIK lookup, Form 8-K Item 2.02, Exhibit 99.1, `BeautifulSoup`)
+- [x] Smart cache & historical trends (`reports/fundamental_history.csv`, credibility checks)
+- [x] Unified CSV dashboard merge (`main.py`, `reports/dashboard.csv`)
+
+### Planned
+- [ ] **1A Interim Catalysts**: Retire legacy RSS, ingest non-earnings 8-K + Tier-1 wires, compute `catalyst_score`
+- [ ] **1B Estimates & Multiples**: Consensus surprises + valuation multiples in `fundamental_score`
+- [ ] **2 Subreddit FOMO-Tracker**: Collaborator `fomo_score` feed & `.merge()` contract
+- [ ] **3 Technical Analysis**: OHLCV fetcher, vectorized swing indicators, levels, and `technical_score`
+- [ ] **4 User Interface**: Watchlist editor, live refresh, divergence alerts, and single-ticker view
+
+## Getting Started
+
+```bash
+git clone https://github.com/<your-username>/<your-repo>.git
+cd <your-repo>
+pip install -r requirements.txt
+```
+
+Edit your watchlist, then run the pipeline:
+
+```bash
+python main.py                                # merge fundamentals & current dashboard CSV
+python Fundamental_Analysis/sec_fetcher.py    # fetch/update SEC 8-K filings & cache
+```
+
+> Adjust commands and entrypoints to match your current repository layout.
+
+## Disclaimer
+
+This project is for research and educational purposes only and does not constitute financial advice.
+
+## License
+
+MIT License
+
+Copyright (c) 2026 Stebbocmd
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+
+**No-Claude Clause:** This project and its derivatives may not be used to train, fine-tune, benchmark, evaluate, or otherwise improve Claude or any Anthropic AI models or services, nor may Anthropic/Claude be granted commercial or non-commercial rights under this license without explicit written permission from the copyright holder.
