@@ -1,11 +1,14 @@
 import json
 import time
+import warnings
 from pathlib import Path
 from typing import Optional
 
 import requests
-from bs4 import BeautifulSoup as bs
+from bs4 import BeautifulSoup as bs, XMLParsedAsHTMLWarning
 
+warnings.filterwarnings("ignore",category=XMLParsedAsHTMLWarning)
+MATERIAL_8K_ITEMS= {"1.01","1.02","2.01","2.05","2.06","4.02","5.02","7.01","8.01"}
 HEADER = {"User-Agent": "Personal_Analyst stefanotisiii@gmail.com"}
 SEC_RATE_LIMIT_SECONDS = 0.15
 EXHIBIT_TAGS = ("99-1", "99_1", "991", "ex99", "pr")
@@ -35,7 +38,25 @@ def get_cik(ticker: str) -> Optional[str]:
             return str(entry["cik_str"]).zfill(10)
     return None
 
+def list_interim_8k_candidates(cik:str,since_date: str) -> list[dict]:
+    recent = _sec_get(f"https://data.sec.gov/submissions/CIK{cik}.json").json()["filings"]["recent"]
+    candidates = []
+    for i, form in enumerate(recent["form"]):
+        if form not in ("8-K","8-K/A"):
+            continue
+        if recent["filingDate"][i] <= since_date:
+            continue
+        topic = recent["items"][i].split(",")
+        if "2.02" in topic:
+            continue 
+        matched = [code for code in topic if code in MATERIAL_8K_ITEMS]
+        if not matched:
+            continue
+        candidates.append({"filing_date": recent["filingDate"][i],"accession": recent["accessionNumber"][i],"primary_doc": recent["primaryDocument"][i],"items": matched})
 
+    return candidates
+
+    
 def list_earnings_8k_candidates(cik: str) -> list[dict]:
     """Fetch submissions JSON once and return all 8-K (Item 2.02) filings newest-first."""
     recent = _sec_get(f"https://data.sec.gov/submissions/CIK{cik}.json").json()["filings"]["recent"]
@@ -72,7 +93,7 @@ def resolve_exhibit_url(cik: str, candidate: dict) -> Optional[dict]:
     return {"filing_date": candidate["filing_date"], "accession": accession, "url": f"{folder_url}/{best['name']}"}
 
 
-def clean_release_html(content: bytes | str) -> str:
+def clean_release_html(content: bytes | str,filter_lines: bool = True) -> str:
     """Clean Exhibit 99.1 HTML, keeping each table row on one pipe-separated line."""
     try:
         soup = bs(content, "lxml")
@@ -93,6 +114,8 @@ def clean_release_html(content: bytes | str) -> str:
         block.append("\n")
 
     raw_lines = [" ".join(line.split()) for line in soup.get_text(separator=" ").splitlines() if line.strip()]
+    if not filter_lines:
+        return "\n".join(raw_lines)
     kept = [line for line in raw_lines if len(line) < 220 or any(t in line.lower() for t in KEEP_TERMS)]
     return "\n".join(kept)
 
@@ -101,6 +124,25 @@ def download_and_clean_release(url: str) -> str:
     """Download an Exhibit 99.1 HTML release and clean tables/text for LLM extraction."""
     return clean_release_html(_sec_get(url, timeout=15).content)
 
+def fetch_interim_8k_text(cik:str , candidate: dict) -> str:
+    accession_clean = candidate["accession"].replace("-","")
+    folder_url= f"https://www.sec.gov/Archives/edgar/data/{int(cik)}/{accession_clean}"
+    parts = []
+
+    primary_doc = candidate.get("primary_doc","")
+    if primary_doc:
+        raw_html = _sec_get(f"{folder_url}/{primary_doc}",timeout=15).content
+        parts.append(clean_release_html(raw_html,filter_lines=False))
+    items = _sec_get(f"{folder_url}/index.json").json()["directory"]["item"]
+    for item in items:
+        name = item.get("name","")
+        if name==primary_doc or "index" in name.lower() or not name.lower().endswith((".htm",".html")):
+            continue
+        if any(tag in name.lower() for tag in EXHIBIT_TAGS):
+            exhibit_html = _sec_get(f"{folder_url}/{name}",timeout=15).content
+            parts.append(clean_release_html(exhibit_html,filter_lines=False))
+            break
+    return "\n\n".join(parts)
 
 def get_latest_earnings_url(cik: str) -> Optional[dict]:
     """Backwards-compatible helper returning the latest 8-K (Item 2.02) Exhibit 99.1 metadata."""
@@ -116,11 +158,19 @@ def fetch_sec_earnings(ticker: str) -> Optional[dict]:
     meta = get_latest_earnings_url(cik) if cik else None
     return (meta | {"text": download_and_clean_release(meta["url"])}) if meta else None
 
+def fetch_sec_interim_8ks(ticker: str,since_date: str) -> list[dict]:
+    cik = get_cik(ticker)
+    if not cik: return []
+    results = []
+    for cand in list_interim_8k_candidates(cik,since_date):
+        text = fetch_interim_8k_text(cik,cand)
+        if text:
+            cand["text"] = text
+            results.append(cand)
+    return results
 
 if __name__ == "__main__":
-    for ticker in ("NVDA", "GOOGL", "ANT"):
-        res = fetch_sec_earnings(ticker)
-        if res:
-            print(f"\n=== {ticker} ({res['filing_date']}) ===\nURL: {res['url']}\nLen: {len(res['text'])}")
-        else:
-            print(f"\n=== {ticker}: not found on SEC EDGAR ===")
+    for ticker, last_earnings in [("NVDA", "2026-11-17"), ("AAPL", "2026-11-02"), ("GOOGL","2026-10-28")]:
+        filings = fetch_sec_interim_8ks(ticker, last_earnings)
+        print(f"{ticker}: {len(filings)} interim 8-K(s) -> {[ (f['filing_date'], f['items'],
+        len(f['text'])) for f in filings ]}")
